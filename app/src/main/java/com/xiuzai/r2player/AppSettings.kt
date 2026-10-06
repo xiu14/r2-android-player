@@ -10,6 +10,7 @@ object AppSettings {
     private const val KEY_ALIST_USERNAME = "alist_username"
     private const val KEY_ALIST_PASSWORD = "alist_password"
     private const val KEY_ALIST_ROOT_PATHS = "alist_root_paths"
+    private const val KEY_AUTO_PLAY_NEXT = "auto_play_next"
 
     fun load(context: Context): R2Config {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -27,6 +28,7 @@ object AppSettings {
                 prefs.getString(KEY_ALIST_ROOT_PATHS, null)?.takeIf { it.isNotBlank() }
                     ?: BuildConfig.ALIST_ROOT_PATHS,
             ),
+            autoPlayNext = prefs.getBoolean(KEY_AUTO_PLAY_NEXT, true),
         )
     }
 
@@ -39,6 +41,7 @@ object AppSettings {
             .putString(KEY_ALIST_USERNAME, config.alistUsername)
             .putString(KEY_ALIST_PASSWORD, config.alistPassword)
             .putString(KEY_ALIST_ROOT_PATHS, config.rootPaths.joinToString(","))
+            .putBoolean(KEY_AUTO_PLAY_NEXT, config.autoPlayNext)
             .apply()
     }
 
@@ -72,4 +75,5 @@ data class R2Config(
     val alistUsername: String,
     val alistPassword: String,
     val rootPaths: List<String>,
+    val autoPlayNext: Boolean = true,
 )

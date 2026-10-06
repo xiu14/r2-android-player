@@ -4,12 +4,12 @@ import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
 import android.os.Bundle
+import android.provider.Settings
 import android.view.Window
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.annotation.OptIn
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,13 +30,20 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -69,6 +76,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -99,6 +107,9 @@ class MainActivity : ComponentActivity() {
                         onOpenSettings = {
                             startActivity(Intent(this, SettingsActivity::class.java))
                         },
+                        onCheckUpdate = {
+                            startActivity(Intent(this, UpdateActivity::class.java))
+                        },
                     )
                 }
             }
@@ -116,6 +127,7 @@ private fun R2PlayerApp(
     revision: Int,
     window: Window,
     onOpenSettings: () -> Unit,
+    onCheckUpdate: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -175,12 +187,43 @@ private fun R2PlayerApp(
         }
     }
 
+    fun videos(): List<LibraryEntry> =
+        library?.entries?.filter { !it.isDirectory }.orEmpty()
+
+    fun currentVideoIndex(): Int =
+        videos().indexOfFirst { it.path == playableTarget?.entry?.path }
+
+    fun playNext() {
+        val entries = videos()
+        val index = currentVideoIndex()
+        if (index >= 0 && index < entries.lastIndex) play(entries[index + 1])
+    }
+
+    fun playPrevious() {
+        val entries = videos()
+        val index = currentVideoIndex()
+        if (index > 0) play(entries[index - 1])
+    }
+
     LaunchedEffect(repository) {
         loadLibrary()
     }
 
     DisposableEffect(player) {
         onDispose { player.release() }
+    }
+
+    // 自动连播：播放到结尾自动切下一集
+    DisposableEffect(player, config.autoPlayNext) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED && config.autoPlayNext) {
+                    playNext()
+                }
+            }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
     }
 
     LaunchedEffect(playableTarget?.url, playableTarget?.headers) {
@@ -219,11 +262,8 @@ private fun R2PlayerApp(
             window = window,
             isFullscreen = true,
             onToggleFullscreen = { isFullscreen = false },
-            onNext = {
-                val entries = library?.entries?.filter { !it.isDirectory }.orEmpty()
-                val currentIndex = entries.indexOfFirst { it.path == currentEntry?.path }
-                if (currentIndex >= 0 && currentIndex < entries.lastIndex) play(entries[currentIndex + 1])
-            },
+            onNext = ::playNext,
+            onPrevious = ::playPrevious,
         )
         return
     }
@@ -241,6 +281,7 @@ private fun R2PlayerApp(
             isLoading = isLoading,
             onRefresh = { loadLibrary(library?.currentPath ?: config.rootPaths.firstOrNull() ?: "/") },
             onOpenSettings = onOpenSettings,
+            onCheckUpdate = onCheckUpdate,
         )
 
         VideoPanel(
@@ -251,11 +292,8 @@ private fun R2PlayerApp(
             window = window,
             isFullscreen = false,
             onToggleFullscreen = { isFullscreen = true },
-            onNext = {
-                val entries = library?.entries?.filter { !it.isDirectory }.orEmpty()
-                val currentIndex = entries.indexOfFirst { it.path == currentEntry?.path }
-                if (currentIndex >= 0 && currentIndex < entries.lastIndex) play(entries[currentIndex + 1])
-            },
+            onNext = ::playNext,
+            onPrevious = ::playPrevious,
         )
 
         library?.let { state ->
@@ -282,10 +320,10 @@ private fun HeaderBar(
     isLoading: Boolean,
     onRefresh: () -> Unit,
     onOpenSettings: () -> Unit,
+    onCheckUpdate: () -> Unit,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -305,13 +343,17 @@ private fun HeaderBar(
             )
         }
         if (isLoading) {
-            CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
+            CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
+            Spacer(Modifier.width(4.dp))
         }
-        OutlinedButton(onClick = onRefresh) {
-            Text("刷新")
+        IconButton(onClick = onRefresh) {
+            Icon(Icons.Filled.Refresh, contentDescription = "刷新")
         }
-        OutlinedButton(onClick = onOpenSettings) {
-            Text("设置")
+        IconButton(onClick = onCheckUpdate) {
+            Icon(PlayerIcons.Download, contentDescription = "检查更新")
+        }
+        IconButton(onClick = onOpenSettings) {
+            Icon(Icons.Filled.Settings, contentDescription = "设置")
         }
     }
 }
@@ -327,163 +369,228 @@ private fun VideoPanel(
     isFullscreen: Boolean,
     onToggleFullscreen: () -> Unit,
     onNext: () -> Unit,
+    onPrevious: () -> Unit,
 ) {
-    var overlayText by remember { mutableStateOf("双击暂停 / 左右快进 / 上下亮度音量") }
-    var overlayVisible by remember { mutableStateOf(true) }
-    var fullscreenControlsVisible by remember { mutableStateOf(false) }
+    var controlsVisible by remember { mutableStateOf(!isFullscreen) }
+    var isPlaying by remember { mutableStateOf(false) }
     var currentPosition by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
+    var isSeeking by remember { mutableStateOf(false) }
+    var dragPosition by remember { mutableLongStateOf(0L) }
 
-    LaunchedEffect(target?.entry?.path) {
-        if (target == null) return@LaunchedEffect
-        overlayText = target.entry.name
-        overlayVisible = true
-        fullscreenControlsVisible = isFullscreen
-        delay(1800)
-        overlayVisible = false
+    // 播放状态即时同步（图标切换不等轮询）
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
     }
 
     LaunchedEffect(isFullscreen) {
-        fullscreenControlsVisible = isFullscreen
+        controlsVisible = !isFullscreen
     }
 
-    LaunchedEffect(overlayVisible, overlayText) {
-        if (overlayVisible) {
-            delay(1600)
-            overlayVisible = false
+    // 全屏时控制条无操作自动隐藏
+    LaunchedEffect(isFullscreen, controlsVisible, isPlaying) {
+        if (isFullscreen && controlsVisible && isPlaying) {
+            delay(3000)
+            controlsVisible = false
         }
     }
 
+    // 进度轮询：拖动中不覆盖手指位置
     LaunchedEffect(player, target?.url) {
         while (true) {
-            currentPosition = player.currentPosition.coerceAtLeast(0L)
+            if (!isSeeking) {
+                currentPosition = player.currentPosition.coerceAtLeast(0L)
+            }
             duration = player.duration.takeIf { it > 0 } ?: 0L
             delay(500)
         }
     }
 
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+    val title = target?.entry?.name ?: fallbackTitle
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(
+                if (isFullscreen) {
+                    Modifier
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(0.dp))
+                } else {
+                    Modifier
+                        .aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(12.dp))
+                },
+            )
+            .background(Color.Black),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(
-                    if (isFullscreen) {
-                        Modifier
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(0.dp))
-                    } else {
-                        Modifier
-                            .aspectRatio(16f / 9f)
-                            .clip(RoundedCornerShape(8.dp))
-                    },
-                )
-                .background(Color.Black),
-        ) {
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { viewContext ->
-                    PlayerView(viewContext).apply {
-                        useController = true
-                        this.player = player
-                    }
-                },
-                update = { it.player = player },
-            )
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { viewContext ->
+                PlayerView(viewContext).apply {
+                    useController = false
+                    this.player = player
+                }
+            },
+            update = { it.player = player },
+        )
 
-            PlayerGestureLayer(
+        PlayerGestureLayer(
+            player = player,
+            window = window,
+            onToggleControls = { controlsVisible = !controlsVisible },
+            onPlayPause = {
+                if (player.isPlaying) player.pause() else player.play()
+            },
+        )
+
+        if (target == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(PlayerScrimColor),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = title,
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            }
+        }
+
+        // 顶部条（全屏）：标题 + 退出全屏
+        if (isFullscreen && controlsVisible) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .background(PlayerControlScrim)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = title,
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 8.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                IconButton(onClick = onToggleFullscreen) {
+                    Icon(PlayerIcons.FullscreenExit, contentDescription = "退出全屏", tint = Color.White)
+                }
+            }
+        }
+
+        // 底部控制条
+        if (!isFullscreen || controlsVisible) {
+            PlayerControls(
                 player = player,
-                window = window,
-                onSingleTap = {
-                    if (isFullscreen) {
-                        fullscreenControlsVisible = !fullscreenControlsVisible
-                    } else {
-                        overlayText = "双击暂停 / 左右快进 / 上下亮度音量"
-                        overlayVisible = true
-                    }
+                isPlaying = isPlaying,
+                currentPosition = if (isSeeking) dragPosition else currentPosition,
+                duration = duration,
+                isFullscreen = isFullscreen,
+                onPlayPause = {
+                    if (player.isPlaying) player.pause() else player.play()
                 },
-                onOverlay = { message ->
-                    overlayText = message
-                    overlayVisible = true
+                onSeekPreview = { dragPosition = it; isSeeking = true },
+                onSeekFinished = {
+                    player.seekTo(dragPosition)
+                    isSeeking = false
                 },
+                onNext = onNext,
+                onPrevious = onPrevious,
+                onToggleFullscreen = onToggleFullscreen,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth(),
             )
+        }
+    }
+}
 
-            if (target == null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0xAA000000)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = fallbackTitle,
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                }
-            }
+@Composable
+private fun PlayerControls(
+    player: ExoPlayer,
+    isPlaying: Boolean,
+    currentPosition: Long,
+    duration: Long,
+    isFullscreen: Boolean,
+    onPlayPause: () -> Unit,
+    onSeekPreview: (Long) -> Unit,
+    onSeekFinished: () -> Unit,
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
+    onToggleFullscreen: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val positionValue = currentPosition.coerceIn(0L, duration.coerceAtLeast(0L)).toFloat()
+    val range = 0f..duration.coerceAtLeast(1L).toFloat()
 
-            if (overlayVisible) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xCC111827))
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                ) {
-                    Text(overlayText, color = Color.White, maxLines = 2)
-                }
-            }
-
-            if (!isFullscreen || fullscreenControlsVisible) {
-                Button(
-                    onClick = onToggleFullscreen,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(12.dp),
-                ) {
-                    Text(if (isFullscreen) "退出全屏" else "全屏")
-                }
-            }
-
-            if (isFullscreen && fullscreenControlsVisible) {
-                FullscreenControls(
-                    player = player,
-                    currentPosition = currentPosition,
-                    duration = duration,
-                    onSeek = { position ->
-                        player.seekTo(position)
-                        currentPosition = position
-                    },
-                    onNext = onNext,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                )
-            }
+    Row(
+        modifier = modifier
+            .background(PlayerControlScrim)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onPlayPause) {
+            Icon(
+                imageVector = if (isPlaying) PlayerIcons.Pause else PlayerIcons.PlayArrow,
+                contentDescription = if (isPlaying) "暂停" else "播放",
+                tint = Color.White,
+                modifier = Modifier.size(30.dp),
+            )
         }
 
         if (isFullscreen) {
-            return@Column
+            IconButton(onClick = onPrevious) {
+                Icon(PlayerIcons.SkipPrevious, contentDescription = "上一个", tint = Color.White)
+            }
+            IconButton(onClick = onNext) {
+                Icon(PlayerIcons.SkipNext, contentDescription = "下一个", tint = Color.White)
+            }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                onClick = {
-                    if (player.isPlaying) player.pause() else player.play()
-                    overlayText = if (player.isPlaying) "播放" else "暂停"
-                    overlayVisible = true
-                },
-                modifier = Modifier.weight(1f),
-            ) {
-                Text("播放/暂停")
+        Text(
+            text = formatTime(currentPosition),
+            color = Color.White,
+            style = MaterialTheme.typography.labelSmall,
+        )
+        Slider(
+            value = positionValue,
+            onValueChange = { onSeekPreview(it.toLong()) },
+            onValueChangeFinished = { onSeekFinished() },
+            valueRange = range,
+            enabled = duration > 0L,
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 8.dp),
+        )
+        Text(
+            text = if (duration > 0L) formatTime(duration) else "--:--",
+            color = Color.White,
+            style = MaterialTheme.typography.labelSmall,
+        )
+
+        if (!isFullscreen) {
+            Spacer(Modifier.width(4.dp))
+            IconButton(onClick = onNext) {
+                Icon(PlayerIcons.SkipNext, contentDescription = "下一个", tint = Color.White)
             }
-            Button(onClick = onNext, modifier = Modifier.weight(1f)) {
-                Text("下一个")
-            }
+        }
+        IconButton(onClick = onToggleFullscreen) {
+            Icon(
+                imageVector = if (isFullscreen) PlayerIcons.FullscreenExit else PlayerIcons.Fullscreen,
+                contentDescription = if (isFullscreen) "退出全屏" else "全屏",
+                tint = Color.White,
+            )
         }
     }
 }
@@ -512,68 +619,23 @@ private fun FullscreenSystemUi(
     }
 }
 
-@Composable
-private fun FullscreenControls(
-    player: ExoPlayer,
-    currentPosition: Long,
-    duration: Long,
-    onSeek: (Long) -> Unit,
-    onNext: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(Color(0xCC05070A))
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = formatTime(currentPosition),
-                color = Color.White,
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Slider(
-                value = currentPosition.coerceIn(0L, duration.coerceAtLeast(0L)).toFloat(),
-                onValueChange = { onSeek(it.toLong()) },
-                valueRange = 0f..duration.coerceAtLeast(1L).toFloat(),
-                enabled = duration > 0L,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = if (duration > 0L) formatTime(duration) else "--:--",
-                color = Color.White,
-                style = MaterialTheme.typography.bodySmall,
-            )
-        }
+private data class GestureFeedback(
+    val text: String,
+    val progress: Float?,
+)
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                onClick = {
-                    if (player.isPlaying) player.pause() else player.play()
-                },
-                modifier = Modifier.weight(1f),
-            ) {
-                Text("播放/暂停")
-            }
-            Button(onClick = onNext, modifier = Modifier.weight(1f)) {
-                Text("下一个")
-            }
-        }
-    }
+private enum class GestureMode {
+    Seek,
+    Brightness,
+    Volume,
 }
 
 @Composable
 private fun PlayerGestureLayer(
     player: ExoPlayer,
     window: Window,
-    onSingleTap: () -> Unit,
-    onOverlay: (String) -> Unit,
+    onToggleControls: () -> Unit,
+    onPlayPause: () -> Unit,
 ) {
     val context = LocalContext.current
     val audioManager = remember {
@@ -586,23 +648,35 @@ private fun PlayerGestureLayer(
     var mode by remember { mutableStateOf<GestureMode?>(null) }
     var initialPosition by remember { mutableLongStateOf(0L) }
     var previewPosition by remember { mutableLongStateOf(0L) }
-    var initialBrightness by remember { mutableStateOf(0.55f) }
+    var initialBrightness by remember { mutableStateOf(0.5f) }
+    var initialScreenBrightness by remember { mutableStateOf(-1f) }
     var initialVolume by remember { mutableIntStateOf(0) }
+    var feedback by remember { mutableStateOf<GestureFeedback?>(null) }
+
+    // 首次进入显示手势引导
+    LaunchedEffect(Unit) {
+        feedback = GestureFeedback("双击暂停 · 左右快进 · 上下调亮度/音量", null)
+        delay(2200)
+        feedback = null
+    }
+
+    // 反馈自动隐藏
+    LaunchedEffect(feedback) {
+        if (feedback != null) {
+            delay(1200)
+            feedback = null
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .pointerInput(player) {
                 detectTapGestures(
-                    onTap = { onSingleTap() },
+                    onTap = { onToggleControls() },
                     onDoubleTap = {
-                        if (player.isPlaying) {
-                            player.pause()
-                            onOverlay("暂停")
-                        } else {
-                            player.play()
-                            onOverlay("播放")
-                        }
+                        onPlayPause()
+                        feedback = GestureFeedback(if (player.isPlaying) "暂停" else "播放", null)
                     },
                 )
             }
@@ -616,6 +690,7 @@ private fun PlayerGestureLayer(
                         initialPosition = player.currentPosition.coerceAtLeast(0L)
                         previewPosition = initialPosition
                         initialBrightness = currentBrightness(window)
+                        initialScreenBrightness = window.attributes.screenBrightness
                         initialVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
                     },
                     onDrag = { change, dragAmount ->
@@ -636,13 +711,19 @@ private fun PlayerGestureLayer(
                                 val duration = player.duration.takeIf { it > 0 } ?: 30 * 60 * 1000L
                                 val delta = (dragX / size.width.coerceAtLeast(1) * 90_000L).toLong()
                                 previewPosition = (initialPosition + delta).coerceIn(0L, duration)
-                                onOverlay("${formatTime(previewPosition)} / ${formatTime(duration)}")
+                                feedback = GestureFeedback(
+                                    "快进 ${formatTime(previewPosition)} / ${formatTime(duration)}",
+                                    (previewPosition.toFloat() / duration.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f),
+                                )
                             }
                             GestureMode.Brightness -> {
                                 val next = (initialBrightness - dragY / size.height.coerceAtLeast(1))
                                     .coerceIn(0.02f, 1f)
                                 setBrightness(window, next)
-                                onOverlay("亮度 ${(next * 100).roundToInt()}%")
+                                feedback = GestureFeedback(
+                                    "亮度 ${(next * 100).roundToInt()}%",
+                                    next,
+                                )
                             }
                             GestureMode.Volume -> {
                                 val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
@@ -651,26 +732,71 @@ private fun PlayerGestureLayer(
                                     .roundToInt()
                                     .coerceIn(0, max)
                                 audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
-                                onOverlay("音量 ${(next * 100f / max).roundToInt()}%")
+                                feedback = GestureFeedback(
+                                    "音量 ${(next * 100f / max).roundToInt()}%",
+                                    next / max.toFloat(),
+                                )
                             }
                             null -> Unit
                         }
                     },
                     onDragEnd = {
-                        if (mode == GestureMode.Seek) {
-                            player.seekTo(previewPosition)
-                            onOverlay("跳到 ${formatTime(previewPosition)}")
+                        when (mode) {
+                            GestureMode.Seek -> {
+                                player.seekTo(previewPosition)
+                                feedback = GestureFeedback("跳到 ${formatTime(previewPosition)}", null)
+                            }
+                            GestureMode.Brightness -> {
+                                restoreBrightness(window, initialScreenBrightness)
+                            }
+                            else -> Unit
                         }
+                        mode = null
                     },
                     onDragCancel = {
+                        if (mode == GestureMode.Brightness) {
+                            restoreBrightness(window, initialScreenBrightness)
+                        }
                         mode = null
                     },
                 )
             }
-            .then(
-                Modifier.onSizeChanged { size = it },
-            ),
-    )
+            .then(Modifier.onSizeChanged { size = it }),
+    ) {
+        feedback?.let { fb ->
+            GestureFeedbackOverlay(
+                feedback = fb,
+                modifier = Modifier.align(Alignment.Center),
+            )
+        }
+    }
+}
+
+@Composable
+private fun GestureFeedbackOverlay(
+    feedback: GestureFeedback,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(PlayerControlScrim)
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(feedback.text, color = Color.White, maxLines = 2)
+        feedback.progress?.let { progress ->
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .width(160.dp),
+                color = Color.White,
+                trackColor = Color(0x66FFFFFF),
+            )
+        }
+    }
 }
 
 @Composable
@@ -685,26 +811,31 @@ private fun LibraryBrowser(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            library.roots.forEach { root ->
-                OutlinedButton(
-                    onClick = { onOpenPath(root.path) },
-                    enabled = root.path != library.rootPath,
-                ) {
-                    Text(root.name, maxLines = 1)
+        if (library.roots.size > 1) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                library.roots.forEach { root ->
+                    FilterChip(
+                        selected = root.path == library.rootPath,
+                        onClick = { onOpenPath(root.path) },
+                        label = { Text(root.name, maxLines = 1) },
+                    )
                 }
             }
         }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            OutlinedButton(
+            IconButton(
                 onClick = { library.parentPath?.let(onOpenPath) },
                 enabled = library.parentPath != null,
             ) {
-                Text("上级")
+                Icon(
+                    imageVector = Icons.Filled.KeyboardArrowUp,
+                    contentDescription = "上级",
+                )
             }
             Text(
                 text = library.breadcrumbs.joinToString(" / ") { it.name },
@@ -712,6 +843,7 @@ private fun LibraryBrowser(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
             )
         }
 
@@ -739,15 +871,20 @@ private fun LibraryRow(
     thumbnailStore: ThumbnailStore,
     onClick: () -> Unit,
 ) {
+    val shape = RoundedCornerShape(10.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) Color(0xFF123A36) else MaterialTheme.colorScheme.surfaceVariant)
+            .clip(shape)
+            .background(
+                if (selected) MaterialTheme.colorScheme.primaryContainer
+                else MaterialTheme.colorScheme.surfaceVariant,
+            )
             .border(
                 width = 1.dp,
-                color = if (selected) Color(0xFF4FD1C5) else Color.Transparent,
-                shape = RoundedCornerShape(8.dp),
+                color = if (selected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.outlineVariant,
+                shape = shape,
             )
             .clickable(onClick = onClick)
             .padding(8.dp),
@@ -799,7 +936,7 @@ private fun ThumbnailBox(
         modifier = Modifier
             .size(width = 112.dp, height = 63.dp)
             .clip(RoundedCornerShape(6.dp))
-            .background(Color(0xFF111827)),
+            .background(ThumbnailPlaceholder),
         contentAlignment = Alignment.Center,
     ) {
         val image = bitmap
@@ -820,20 +957,26 @@ private fun ThumbnailBox(
     }
 }
 
-private enum class GestureMode {
-    Seek,
-    Brightness,
-    Volume,
-}
-
 private fun currentBrightness(window: Window): Float {
     val value = window.attributes.screenBrightness
-    return if (value in 0f..1f) value else 0.55f
+    if (value in 0f..1f) return value
+    val system = Settings.System.getInt(
+        window.context.contentResolver,
+        Settings.System.SCREEN_BRIGHTNESS,
+        128,
+    )
+    return (system / 255f).coerceIn(0f, 1f)
 }
 
 private fun setBrightness(window: Window, value: Float) {
     val attributes = window.attributes
     attributes.screenBrightness = value
+    window.attributes = attributes
+}
+
+private fun restoreBrightness(window: Window, original: Float) {
+    val attributes = window.attributes
+    attributes.screenBrightness = original
     window.attributes = attributes
 }
 

@@ -1,5 +1,6 @@
 package com.xiuzai.r2player
 
+import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -16,6 +17,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -61,6 +63,7 @@ private fun SettingsScreen(onClose: () -> Unit) {
     var alistPassword by rememberSaveable { mutableStateOf(initial.alistPassword) }
     var rootPaths by rememberSaveable { mutableStateOf(initial.rootPaths.joinToString(",")) }
     var showSecrets by rememberSaveable { mutableStateOf(false) }
+    var autoPlayNext by rememberSaveable { mutableStateOf(initial.autoPlayNext) }
 
     Column(
         modifier = Modifier
@@ -111,6 +114,15 @@ private fun SettingsScreen(onClose: () -> Unit) {
             Switch(checked = showSecrets, onCheckedChange = { showSecrets = it })
         }
 
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("播完自动连播下一集")
+            Switch(checked = autoPlayNext, onCheckedChange = { autoPlayNext = it })
+        }
+
         OutlinedTextField(
             value = alistToken,
             onValueChange = { alistToken = it },
@@ -145,6 +157,7 @@ private fun SettingsScreen(onClose: () -> Unit) {
                     alistUsername = alistUsername,
                     alistPassword = alistPassword,
                     rootPaths = AppSettings.parseRootPaths(rootPaths),
+                    autoPlayNext = autoPlayNext,
                 )
                 AppSettings.save(context, next)
                 Toast.makeText(context, "设置已保存", Toast.LENGTH_SHORT).show()
@@ -152,6 +165,13 @@ private fun SettingsScreen(onClose: () -> Unit) {
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text("保存")
+        }
+
+        OutlinedButton(
+            onClick = { context.startActivity(Intent(context, UpdateActivity::class.java)) },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("检查更新")
         }
 
         Button(

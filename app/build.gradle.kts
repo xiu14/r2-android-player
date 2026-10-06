@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -31,6 +33,11 @@ fun loadR2Env(): Map<String, String> {
 
 val r2Env = loadR2Env()
 
+val keystoreProperties = Properties().apply {
+    val f = rootProject.file("keystore.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+
 android {
     namespace = "com.xiuzai.r2player"
     compileSdk = 36
@@ -39,8 +46,8 @@ android {
         applicationId = "com.xiuzai.r2player"
         minSdk = 26
         targetSdk = 36
-        versionCode = 11
-        versionName = "1.0"
+        versionCode = 20
+        versionName = "2.0"
 
         buildConfigField("String", "R2_APP_TITLE", quoteBuildConfig(r2Env["APP_TITLE"] ?: "R2 Player"))
         buildConfigField("String", "ALIST_BASE_URL", quoteBuildConfig(r2Env["ALIST_BASE_URL"].orEmpty()))
@@ -54,9 +61,19 @@ android {
         )
     }
 
+    signingConfigs {
+        create("release") {
+            storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
+            storePassword = keystoreProperties.getProperty("storePassword")
+            keyAlias = keystoreProperties.getProperty("keyAlias")
+            keyPassword = keystoreProperties.getProperty("keyPassword")
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
