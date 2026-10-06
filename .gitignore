@@ -1,0 +1,28 @@
+# Gradle
+.gradle/
+build/
+
+# Machine-specific local config
+local.properties
+
+# IDE
+.idea/
+*.iml
+captures/
+
+# Logs
+*.log
+
+# Build outputs
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Secrets / env
+.env
+*.keystore
+*.jks
+
+# Backups
+*.bak.*
