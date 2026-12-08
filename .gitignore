@@ -29,3 +29,6 @@ captures/
 
 # Signing
 keystore.properties
+
+# CI artifacts downloaded by scripts/r2player-gha-build.sh
+artifacts/

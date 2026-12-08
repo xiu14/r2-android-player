@@ -38,6 +38,17 @@ val keystoreProperties = Properties().apply {
     if (f.exists()) f.inputStream().use { load(it) }
 }
 
+// 本机读 keystore.properties；GitHub Actions 由 workflow 从 Secrets 解出 keystore 并设环境变量。
+fun signingValue(property: String, env: String): String? =
+    keystoreProperties.getProperty(property)?.takeIf { it.isNotBlank() }
+        ?: System.getenv(env)?.takeIf { it.isNotBlank() }
+
+val releaseStoreFile = signingValue("storeFile", "R2_KEYSTORE_FILE")
+
+// 版本号放在 gradle.properties：CI 缓存 key 不包含这个文件，发版不会多存一份缓存。
+val r2VersionCode = providers.gradleProperty("r2VersionCode").get().toInt()
+val r2VersionName = providers.gradleProperty("r2VersionName").get()
+
 android {
     namespace = "com.xiuzai.r2player"
     compileSdk = 36
@@ -46,8 +57,8 @@ android {
         applicationId = "com.xiuzai.r2player"
         minSdk = 26
         targetSdk = 36
-        versionCode = 20
-        versionName = "2.0"
+        versionCode = r2VersionCode
+        versionName = r2VersionName
 
         buildConfigField("String", "R2_APP_TITLE", quoteBuildConfig(r2Env["APP_TITLE"] ?: "R2 Player"))
         buildConfigField("String", "ALIST_BASE_URL", quoteBuildConfig(r2Env["ALIST_BASE_URL"].orEmpty()))
@@ -62,18 +73,21 @@ android {
     }
 
     signingConfigs {
-        create("release") {
-            storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
-            storePassword = keystoreProperties.getProperty("storePassword")
-            keyAlias = keystoreProperties.getProperty("keyAlias")
-            keyPassword = keystoreProperties.getProperty("keyPassword")
+        if (releaseStoreFile != null) {
+            create("release") {
+                storeFile = rootProject.file(releaseStoreFile)
+                storePassword = signingValue("storePassword", "R2_KEYSTORE_PASSWORD")
+                keyAlias = signingValue("keyAlias", "R2_KEY_ALIAS")
+                keyPassword = signingValue("keyPassword", "R2_KEY_PASSWORD")
+            }
         }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("release")
+            // 没有签名配置时（比如 CI 只跑单测）打出未签名包，不让配置阶段直接报错。
+            signingConfig = signingConfigs.findByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

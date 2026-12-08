@@ -1,0 +1,228 @@
+name: r2player-build
+
+# R2 Player 的构建和发布都在这里跑（本机不编译）。
+# 本机入口：bash scripts/r2player-gha-build.sh（见 README.md「构建与发布」）。
+# 脚本把工作区快照成临时 commit 强推到 ci/r2player 触发本 workflow（push 触发不要求 workflow 在默认分支上），
+# 参数写在 commit message 的 trailer 里：
+#   R2-CI-Mode: full | gradle | publish
+#   R2-CI-Args: gradle 模式的 Gradle 任务
+#   R2-CI-Changelog-B64: publish 模式的更新说明（base64）
+# full：跑单测并打 release 包（用 Secrets 里的正式签名），artifact r2player-apk，保留 3 天。
+# gradle：只跑指定的 Gradle 任务，报告 artifact r2player-gradle-reports，保留 3 天。
+# publish：同 full，再建 Release v<versionName>，挂上 APK 和 version.json 并设为 latest；
+#   App 从 releases/latest/download/version.json 检查更新（UpdateManager.kt）。
+# 版本号取 gradle.properties 的 r2VersionCode / r2VersionName。
+# 签名 Secrets：R2_KEYSTORE_BASE64、R2_KEYSTORE_PASSWORD、R2_KEY_ALIAS、R2_KEY_PASSWORD。
+
+on:
+  push:
+    branches:
+      - ci/r2player
+
+concurrency:
+  group: r2player-build
+  cancel-in-progress: true
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Plan
+        id: plan
+        env:
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          trailer() {
+            printf '%s\n' "$COMMIT_MESSAGE" | sed -n "s/^$1:[[:space:]]*//p" | tail -n 1 | tr -d '\r'
+          }
+          mode="$(trailer R2-CI-Mode)"
+          args="$(trailer R2-CI-Args)"
+          changelog_b64="$(trailer R2-CI-Changelog-B64)"
+          mode="${mode:-full}"
+          case "$mode" in
+            full|publish) full='true' ;;
+            gradle) full='false' ;;
+            *) echo "未知 R2-CI-Mode：$mode" >&2; exit 1 ;;
+          esac
+          if [[ "$mode" == 'gradle' && -z "$args" ]]; then
+            echo 'gradle 模式需要在 R2-CI-Args 里写 Gradle 任务' >&2
+            exit 1
+          fi
+          if [[ "$mode" == 'publish' ]]; then
+            changelog="$(printf '%s' "$changelog_b64" | base64 --decode)"
+            if [[ -z "${changelog//[[:space:]]/}" ]]; then
+              echo 'publish 模式需要更新说明（R2-CI-Changelog-B64）' >&2
+              exit 1
+            fi
+          fi
+          {
+            printf 'mode=%s\n' "$mode"
+            printf 'full=%s\n' "$full"
+            printf 'args=%s\n' "$args"
+            printf 'changelog_b64=%s\n' "$changelog_b64"
+          } >> "$GITHUB_OUTPUT"
+          printf 'mode=%s\nargs=%s\n' "$mode" "$args"
+
+      # 构建前先检查版本号和 tag，免得白编一趟。
+      - name: Check release version
+        id: version
+        if: steps.plan.outputs.mode == 'publish'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          read_property() {
+            sed -n "s/^$1=//p" gradle.properties | head -n 1 | tr -d '\r[:space:]'
+          }
+          code="$(read_property r2VersionCode)"
+          name="$(read_property r2VersionName)"
+          [[ "$code" =~ ^[0-9]+$ && -n "$name" ]] || { echo "gradle.properties 版本号无效：code=$code name=$name" >&2; exit 1; }
+          tag="v$name"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "Release $tag 已存在，先改 r2VersionName / r2VersionCode" >&2
+            exit 1
+          fi
+          latest_url="https://github.com/$GITHUB_REPOSITORY/releases/latest/download/version.json"
+          status="$(curl -sL -o "$RUNNER_TEMP/latest-version.json" -w '%{http_code}' "$latest_url")"
+          if [[ "$status" == '200' ]]; then
+            current="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("versionCode", 0)))' "$RUNNER_TEMP/latest-version.json")"
+          elif [[ "$status" == '404' ]]; then
+            current=0
+          else
+            echo "读取线上 version.json 失败：HTTP $status" >&2
+            exit 1
+          fi
+          if (( code <= current )); then
+            echo "r2VersionCode=$code 不大于线上 versionCode=$current，App 不会提示更新" >&2
+            exit 1
+          fi
+          printf 'code=%s\nname=%s\ntag=%s\n' "$code" "$name" "$tag" >> "$GITHUB_OUTPUT"
+          printf '发布 %s（versionCode %s，线上 %s）\n' "$tag" "$code" "$current"
+
+      # ubuntu-latest 默认 JDK 太新，固定 17。
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # key 不含 gradle.properties（版本号在里面），否则每发一版都多存一份缓存。
+      - name: Restore Gradle cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: r2player-gradle-${{ runner.os }}-${{ hashFiles('build.gradle.kts', 'settings.gradle.kts', 'app/build.gradle.kts', 'gradle/wrapper/*', 'gradlew') }}
+          restore-keys: |
+            r2player-gradle-${{ runner.os }}-
+
+      - name: Decode signing key
+        if: steps.plan.outputs.full == 'true'
+        env:
+          R2_KEYSTORE_BASE64: ${{ secrets.R2_KEYSTORE_BASE64 }}
+          R2_KEYSTORE_PASSWORD: ${{ secrets.R2_KEYSTORE_PASSWORD }}
+          R2_KEY_ALIAS: ${{ secrets.R2_KEY_ALIAS }}
+          R2_KEY_PASSWORD: ${{ secrets.R2_KEY_PASSWORD }}
+        run: |
+          for name in R2_KEYSTORE_BASE64 R2_KEYSTORE_PASSWORD R2_KEY_ALIAS R2_KEY_PASSWORD; do
+            [[ -n "${!name}" ]] || { echo "缺少签名 Secret：$name" >&2; exit 1; }
+          done
+          keystore="$RUNNER_TEMP/r2player-release.jks"
+          printf '%s' "$R2_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          {
+            printf 'R2_KEYSTORE_FILE=%s\n' "$keystore"
+            printf 'R2_KEYSTORE_PASSWORD=%s\n' "$R2_KEYSTORE_PASSWORD"
+            printf 'R2_KEY_ALIAS=%s\n' "$R2_KEY_ALIAS"
+            printf 'R2_KEY_PASSWORD=%s\n' "$R2_KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+
+      - name: Build (full)
+        if: steps.plan.outputs.full == 'true'
+        run: bash ./gradlew --no-daemon --console=plain :app:testReleaseUnitTest :app:assembleRelease
+
+      - name: Build (gradle)
+        if: steps.plan.outputs.mode == 'gradle'
+        env:
+          CI_ARGS: ${{ steps.plan.outputs.args }}
+        run: |
+          read -ra tasks <<< "$CI_ARGS"
+          bash ./gradlew --no-daemon --console=plain "${tasks[@]}"
+
+      - name: Verify APK signature
+        if: steps.plan.outputs.full == 'true'
+        run: |
+          apk=app/build/outputs/apk/release/app-release.apk
+          [[ -f "$apk" ]] || { echo "没有找到 $apk（签名没配上会变成 app-release-unsigned.apk）" >&2; ls -la app/build/outputs/apk/release/ >&2; exit 1; }
+          apksigner="$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)"
+          "$apksigner" verify --print-certs "$apk" | grep -E 'Signer #1 certificate (DN|SHA-256)'
+
+      - name: Upload APK
+        if: steps.plan.outputs.mode == 'full'
+        uses: actions/upload-artifact@v4
+        with:
+          name: r2player-apk
+          path: app/build/outputs/apk/release/app-release.apk
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Upload Gradle reports
+        if: always() && (steps.plan.outputs.mode == 'gradle' || steps.plan.outputs.full == 'true')
+        uses: actions/upload-artifact@v4
+        with:
+          name: r2player-gradle-reports
+          path: app/build/reports/
+          retention-days: 3
+          if-no-files-found: ignore
+
+      # 先建草稿、传完 APK 和 version.json 再正式发布，latest/download/version.json 不会指向还没传完的 APK。
+      - name: Publish release
+        if: steps.plan.outputs.mode == 'publish'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANGELOG_B64: ${{ steps.plan.outputs.changelog_b64 }}
+          VERSION_CODE: ${{ steps.version.outputs.code }}
+          VERSION_NAME: ${{ steps.version.outputs.name }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          out="$RUNNER_TEMP/release"
+          mkdir -p "$out"
+          asset="r2player-$RELEASE_TAG.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$out/$asset"
+          printf '%s' "$CHANGELOG_B64" | base64 --decode > "$out/notes.md"
+          python3 - "$out/$asset" "$out/notes.md" > "$out/version.json" <<'EOF'
+          import datetime, hashlib, json, os, sys
+          apk, notes = sys.argv[1:]
+          repo, tag, name = os.environ["GITHUB_REPOSITORY"], os.environ["RELEASE_TAG"], os.environ["VERSION_NAME"]
+          asset = os.path.basename(apk)
+          h = hashlib.sha256()
+          with open(apk, "rb") as f:
+              for block in iter(lambda: f.read(1 << 20), b""):
+                  h.update(block)
+          print(json.dumps({
+              "app": "r2player",
+              "versionCode": int(os.environ["VERSION_CODE"]),
+              "versionName": name,
+              "apkUrl": f"https://github.com/{repo}/releases/download/{tag}/{asset}",
+              "size": os.path.getsize(apk),
+              "sha256": h.hexdigest(),
+              "changelog": open(notes, encoding="utf-8").read().strip(),
+              "updatedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+          }, ensure_ascii=False, indent=2))
+          EOF
+          cat "$out/version.json"
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "R2 Player v$VERSION_NAME" --notes-file "$out/notes.md" --draft
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" "$out/$asset" "$out/version.json"
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          printf '### R2 Player v%s 已发布\n\n- versionCode: %s\n- https://github.com/%s/releases/tag/%s\n' \
+            "$VERSION_NAME" "$VERSION_CODE" "$GITHUB_REPOSITORY" "$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
