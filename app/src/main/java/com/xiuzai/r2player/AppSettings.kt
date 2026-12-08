@@ -11,6 +11,8 @@ object AppSettings {
     private const val KEY_ALIST_PASSWORD = "alist_password"
     private const val KEY_ALIST_ROOT_PATHS = "alist_root_paths"
     private const val KEY_AUTO_PLAY_NEXT = "auto_play_next"
+    private const val KEY_SORT_MODE = "sort_mode"
+    private const val KEY_GESTURE_HINT_SHOWN = "gesture_hint_shown"
 
     fun load(context: Context): R2Config {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -45,6 +47,29 @@ object AppSettings {
             .apply()
     }
 
+    /** 开关类设置一拨就生效，不走「保存」按钮。 */
+    fun setAutoPlayNext(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_AUTO_PLAY_NEXT, enabled).apply()
+    }
+
+    fun loadSortMode(context: Context): SortMode =
+        prefs(context).getString(KEY_SORT_MODE, null)
+            ?.let { name -> SortMode.entries.firstOrNull { it.name == name } }
+            ?: SortMode.Name
+
+    fun saveSortMode(context: Context, mode: SortMode) {
+        prefs(context).edit().putString(KEY_SORT_MODE, mode.name).apply()
+    }
+
+    fun isGestureHintShown(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_GESTURE_HINT_SHOWN, false)
+
+    fun markGestureHintShown(context: Context) {
+        prefs(context).edit().putBoolean(KEY_GESTURE_HINT_SHOWN, true).apply()
+    }
+
+    private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
     fun isWakeLockEnabled(context: Context): Boolean = true
 
     fun normalizeBaseUrl(value: String): String {
@@ -76,4 +101,8 @@ data class R2Config(
     val alistPassword: String,
     val rootPaths: List<String>,
     val autoPlayNext: Boolean = true,
-)
+) {
+    /** 只有这些字段变了才需要重建 AList 连接；改标题、改连播开关不打断播放。 */
+    val connectionKey: List<Any>
+        get() = listOf(alistBaseUrl, alistToken, alistUsername, alistPassword, rootPaths)
+}
