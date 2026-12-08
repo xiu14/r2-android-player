@@ -162,8 +162,10 @@ jobs:
         run: |
           apk=app/build/outputs/apk/release/app-release.apk
           [[ -f "$apk" ]] || { echo "没有找到 $apk（签名没配上会变成 app-release-unsigned.apk）" >&2; ls -la app/build/outputs/apk/release/ >&2; exit 1; }
-          apksigner="$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)"
-          "$apksigner" verify --print-certs "$apk" | grep -E 'Signer #1 certificate (DN|SHA-256)'
+          apksigner="$(ls "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/*/apksigner | sort -V | tail -n 1)"
+          # 以 verify 的退出码为准；证书指纹打印出来，和本机 keystore 的 SHA-256 对一下
+          certs="$("$apksigner" verify --print-certs "$apk")"
+          printf '%s\n' "$certs" | grep -iE 'certificate (DN|SHA-256)' || printf '%s\n' "$certs"
 
       - name: Upload APK
         if: steps.plan.outputs.mode == 'full'
