@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <external-files-path name="downloads" path="Download/" />
+    <!-- 没有外部存储时更新包下载到 cache 目录（UpdateManager.downloadDir） -->
+    <cache-path name="cache" path="." />
 </paths>
